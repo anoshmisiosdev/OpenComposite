@@ -890,6 +890,28 @@ void XrBackend::PumpEvents()
 			}
 		} else if (ev.type == XR_TYPE_EVENT_DATA_INTERACTION_PROFILE_CHANGED) {
 			UpdateInteractionProfile();
+		} else if (ev.type == XR_TYPE_EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING) {
+			// The runtime moved a reference space (e.g. LOCAL re-anchored to the first real head pose).
+			// Tell the game the way SteamVR does, so seated apps re-derive their zero pose and standing
+			// apps re-read the play area, instead of keeping values from the old origin.
+			const auto* change = (const XrEventDataReferenceSpaceChangePending*)&ev;
+			OOVR_LOGF("Reference space %d changed (pose valid %d, moved by %.3f %.3f %.3f)", (int)change->referenceSpaceType,
+			    (int)change->poseValid, change->poseInPreviousSpace.position.x, change->poseInPreviousSpace.position.y,
+			    change->poseInPreviousSpace.position.z);
+			xr_gbl->ClearCachedViews();
+			BaseSystem* system = GetUnsafeBaseSystem();
+			if (system) {
+				VREvent_t event = {};
+				event.trackedDeviceIndex = vr::k_unTrackedDeviceIndex_Hmd;
+				if (change->referenceSpaceType == XR_REFERENCE_SPACE_TYPE_LOCAL) {
+					event.eventType = VREvent_SeatedZeroPoseReset;
+					event.data.seatedZeroPoseReset.bResetBySystemMenu = false;
+					system->_EnqueueEvent(event);
+				} else if (change->referenceSpaceType == XR_REFERENCE_SPACE_TYPE_STAGE) {
+					event.eventType = VREvent_ChaperoneUniverseHasChanged;
+					system->_EnqueueEvent(event);
+				}
+			}
 		}
 
 	} // while loop
