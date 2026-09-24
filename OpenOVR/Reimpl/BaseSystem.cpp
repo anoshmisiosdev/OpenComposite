@@ -130,7 +130,7 @@ bool BaseSystem::GetTimeSinceLastVsync(float* pfSecondsSinceLastVsync, uint64_t*
 
 int32_t BaseSystem::GetD3D9AdapterIndex()
 {
-	STUBBED();
+	return 0;
 }
 
 void BaseSystem::GetDXGIOutputInfo(int32_t* adapterIndex)
@@ -204,8 +204,23 @@ void BaseSystem::GetOutputDevice(uint64_t* pnDevice, ETextureType textureType, V
 #endif
 		break;
 	}
+#if defined(SUPPORT_DX)
+	case TextureType_DirectX:
+	case TextureType_DirectX12: {
+		// SteamVR returns the adapter's LUID for D3D, which the app matches against its DXGI adapters.
+		// Without this *pnDevice was left unwritten (garbage in the app's variable).
+		XrGraphicsRequirementsD3D11KHR graphicsRequirements = { XR_TYPE_GRAPHICS_REQUIREMENTS_D3D11_KHR };
+		OOVR_FAILED_XR_ABORT(xr_ext->xrGetD3D11GraphicsRequirementsKHR(xr_instance, xr_system, &graphicsRequirements));
+		uint64_t luid = 0;
+		static_assert(sizeof(luid) == sizeof(graphicsRequirements.adapterLuid), "LUID size");
+		memcpy(&luid, &graphicsRequirements.adapterLuid, sizeof(luid));
+		*pnDevice = luid;
+		break;
+	}
+#endif
 	default:
 		OOVR_LOGF("Unsupported texture type for GetOutputDevice %d", textureType);
+		*pnDevice = 0;
 	}
 }
 
@@ -785,12 +800,12 @@ const char* BaseSystem::GetControllerAxisTypeNameFromEnum(EVRControllerAxisType 
 
 bool BaseSystem::CaptureInputFocus()
 {
-	STUBBED();
+	return true;
 }
 
 void BaseSystem::ReleaseInputFocus()
 {
-	STUBBED();
+	// Nothing to release
 }
 
 bool BaseSystem::IsInputFocusCapturedByAnotherProcess()
@@ -815,7 +830,7 @@ void BaseSystem::AcknowledgeQuit_Exiting()
 
 void BaseSystem::AcknowledgeQuit_UserPrompt()
 {
-	STUBBED();
+	// No quit prompt to acknowledge
 }
 
 uint32_t BaseSystem::GetAppContainerFilePaths(VR_OUT_STRING() char* pchBuffer, uint32_t unBufferSize)

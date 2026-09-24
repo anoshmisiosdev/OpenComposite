@@ -26,6 +26,11 @@ using glm::vec4;
 // FIXME find a nice way to clean this up
 #ifdef SUPPORT_VK
 #include "../../DrvOpenXR/pub/DrvOpenXR.h"
+
+#ifndef _WIN32
+#include <unistd.h>
+static uint32_t GetCurrentProcessId() { return (uint32_t)getpid(); }
+#endif
 #endif
 
 #include "BaseClientCore.h"
@@ -75,6 +80,7 @@ ovr_enum_t BaseCompositor::WaitGetPoses(TrackedDevicePose_t* renderPoseArray, ui
 	rightEyeSubmitted = false;
 
 	BackendManager::Instance().WaitForTrackingData();
+	posePredictionID++;
 
 	return GetLastPoses(renderPoseArray, renderPoseArrayCount, gamePoseArray, gamePoseArrayCount);
 }
@@ -353,12 +359,14 @@ uint32_t BaseCompositor::GetFrameTimings(vr::Compositor_FrameTiming* pTiming, ui
 
 float BaseCompositor::GetFrameTimeRemaining()
 {
-	STUBBED();
+	// No frame-timing data from OpenXR; claim no time remains so apps don't wait on it
+	return 0.0f;
 }
 
 void BaseCompositor::GetCumulativeStats(OOVR_Compositor_CumulativeStats* pStats, uint32_t nStatsSizeInBytes)
 {
-	STUBBED();
+	if (pStats && nStatsSizeInBytes)
+		memset(pStats, 0, nStatsSizeInBytes);
 }
 
 void BaseCompositor::FadeToColor(float fSeconds, float fRed, float fGreen, float fBlue, float fAlpha, bool bBackground)
@@ -410,27 +418,28 @@ void BaseCompositor::CompositorBringToFront()
 
 void BaseCompositor::CompositorGoToBack()
 {
-	STUBBED();
+	// Nothing to do: there is no separate compositor window
 }
 
 void BaseCompositor::CompositorQuit()
 {
-	STUBBED();
+	// Nothing to do: there is no separate compositor process
 }
 
 bool BaseCompositor::IsFullscreen()
 {
-	STUBBED();
+	return false;
 }
 
 uint32_t BaseCompositor::GetCurrentSceneFocusProcess()
 {
-	STUBBED();
+	// The app is always the scene application
+	return GetCurrentProcessId();
 }
 
 uint32_t BaseCompositor::GetLastFrameRenderer()
 {
-	STUBBED();
+	return GetCurrentProcessId();
 }
 
 bool BaseCompositor::CanRenderScene()
@@ -440,22 +449,22 @@ bool BaseCompositor::CanRenderScene()
 
 void BaseCompositor::ShowMirrorWindow()
 {
-	STUBBED();
+	// No mirror window
 }
 
 void BaseCompositor::HideMirrorWindow()
 {
-	STUBBED();
+	// No mirror window
 }
 
 bool BaseCompositor::IsMirrorWindowVisible()
 {
-	STUBBED();
+	return false;
 }
 
 void BaseCompositor::CompositorDumpImages()
 {
-	STUBBED();
+	// Not supported; ignore rather than abort
 }
 
 bool BaseCompositor::ShouldAppRenderWithLowResources()
@@ -560,12 +569,12 @@ ovr_enum_t BaseCompositor::SubmitExplicitTimingData()
 
 bool BaseCompositor::IsMotionSmoothingSupported()
 {
-	STUBBED();
+	return false;
 }
 
 bool BaseCompositor::IsMotionSmoothingEnabled()
 {
-	STUBBED();
+	return false;
 }
 
 bool BaseCompositor::IsCurrentSceneFocusAppLoading()
@@ -593,15 +602,26 @@ bool BaseCompositor::GetCompositorBenchmarkResults(Compositor_BenchmarkResults* 
 
 ovr_enum_t BaseCompositor::GetLastPosePredictionIDs(uint32_t* pRenderPosePredictionID, uint32_t* pGamePosePredictionID)
 {
-	OOVR_SOFT_ABORT("Pose prediction IDs hardcoded at 0");
+	// One prediction per WaitGetPoses; render and game poses are the same prediction here
 	if (pRenderPosePredictionID)
-		*pRenderPosePredictionID = 0;
+		*pRenderPosePredictionID = posePredictionID;
 	if (pGamePosePredictionID)
-		*pGamePosePredictionID = 0;
+		*pGamePosePredictionID = posePredictionID;
 	return VRCompositorError_None;
 }
 
 ovr_enum_t BaseCompositor::GetPosesForFrame(uint32_t unPosePredictionID, TrackedDevicePose_t* pPoseArray, uint32_t unPoseArrayCount)
 {
-	STUBBED();
+	// Called by HITMAN 3 with the ID from GetLastPosePredictionIDs. No pose history is kept, so answer
+	// with the poses for the current frame's predicted display time - the same poses WaitGetPoses
+	// returned, as long as the ID is the current one (older IDs get the newest poses, not an abort).
+	if (!pPoseArray)
+		return VRCompositorError_RequestFailed;
+	if (unPosePredictionID != posePredictionID) {
+		static bool warned = false;
+		if (!warned)
+			OOVR_LOGF("GetPosesForFrame for prediction %u, current is %u: returning the current poses", unPosePredictionID, posePredictionID);
+		warned = true;
+	}
+	return GetLastPoses(pPoseArray, unPoseArrayCount, nullptr, 0);
 }
