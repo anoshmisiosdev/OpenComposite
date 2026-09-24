@@ -791,6 +791,17 @@ private:
 
 	std::unordered_map<std::string, XrAction> indexGripExtensionActions;
 
+	// The OpenVR binding (from the game's binding file) behind each suggested OpenXR binding, so
+	// GetActionBindingInfo answers in OpenVR terms (/input/joystick, mode "joystick", slot
+	// "position") as SteamVR does. Games (HITMAN 3) look their button glyphs up by these names.
+	struct OriginalBindingInfo {
+		std::string devicePath; // /user/hand/left
+		std::string inputPath; // /input/joystick
+		std::string mode; // joystick
+		std::string slot; // position
+	};
+	std::map<std::pair<XrAction, XrPath>, OriginalBindingInfo> originalBindings;
+
 	XrActionSet legacyInputsSet = XR_NULL_HANDLE;
 
 	/**

@@ -63,7 +63,12 @@ OculusTouchInteractionProfile::OculusTouchInteractionProfile()
 		{ "grip/force", "squeeze/value" },
 		{ "grip/value", "squeeze/value" },
 		{ "trigger/click", "trigger/value" },
-		{ "application_menu", "menu" }
+		{ "application_menu", "menu" },
+		// SteamVR "grab" on a Touch grip (HITMAN 3's oculus_touch bindings): a thresholded squeeze
+		{ "grip/grab", "squeeze/value" },
+		// The left Touch menu button is "system" in OpenVR bindings; OpenXR exposes it as menu/click
+		// (the right system button is reserved by the runtime)
+		{ "left/input/system/click", "left/input/menu/click" },
 	};
 	// TODO implement the poses through the interaction profile (the raw pose is hard-coded in BaseInput at the moment):
 	// pose/raw

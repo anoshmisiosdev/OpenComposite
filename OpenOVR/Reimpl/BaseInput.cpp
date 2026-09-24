@@ -940,6 +940,21 @@ void BaseInput::LoadBindingsSet(const InteractionProfile& profile, const std::st
 				XrPath path;
 				OOVR_FAILED_XR_ABORT(xrStringToPath(xr_instance, pathStr.c_str(), &path));
 				bindings.push_back(XrActionSuggestedBinding{ action->xr, path });
+
+				// Remember the OpenVR names for GetActionBindingInfo
+				{
+					OriginalBindingInfo original;
+					size_t inputPos = importBasePath.find("/input/");
+					if (inputPos != std::string::npos) {
+						original.devicePath = importBasePath.substr(0, inputPos);
+						original.inputPath = importBasePath.substr(inputPos);
+					} else {
+						original.devicePath = importBasePath;
+					}
+					original.mode = srcJson["mode"].asString();
+					original.slot = inputName;
+					originalBindings[{ action->xr, path }] = original;
+				}
 			}
 		}
 
@@ -2491,6 +2506,17 @@ EVRInputError BaseInput::GetActionBindingInfo(VRActionHandle_t actionHandle, OOV
 		OOVR_FAILED_XR_ABORT(xrPathToString(xr_instance, path, chars.size(), &pathLen, chars.data()));
 		std::string pathStr(chars.data(), chars.size());
 
+		// Prefer the game's own names from its binding file, as SteamVR reports them
+		auto original = originalBindings.find({ action->xr, path });
+		if (original != originalBindings.end()) {
+			strcpy_arr(info.rchDevicePathName, original->second.devicePath.c_str());
+			strcpy_arr(info.rchInputPathName, original->second.inputPath.c_str());
+			strcpy_arr(info.rchModeName, original->second.mode.c_str());
+			strcpy_arr(info.rchSlotName, original->second.slot.c_str());
+			strcpy_arr(info.rchInputSourceType, original->second.mode.c_str());
+			continue;
+		}
+
 		std::vector<std::string> parts;
 		stringSplit(pathStr, parts);
 
@@ -2507,16 +2533,16 @@ EVRInputError BaseInput::GetActionBindingInfo(VRActionHandle_t actionHandle, OOV
 		// FIXME replace this initial hacky thing
 		switch (action->type) {
 		case ActionType::Boolean:
-			strcpy_arr(bindingInfo->rchModeName, "button");
-			strcpy_arr(bindingInfo->rchInputSourceType, "button");
+			strcpy_arr(info.rchModeName, "button");
+			strcpy_arr(info.rchInputSourceType, "button");
 			break;
 		case ActionType::Vector1:
-			strcpy_arr(bindingInfo->rchModeName, "trigger");
-			strcpy_arr(bindingInfo->rchInputSourceType, "trigger");
+			strcpy_arr(info.rchModeName, "trigger");
+			strcpy_arr(info.rchInputSourceType, "trigger");
 			break;
 		case ActionType::Vector2:
-			strcpy_arr(bindingInfo->rchModeName, "joystick");
-			strcpy_arr(bindingInfo->rchInputSourceType, "joystick");
+			strcpy_arr(info.rchModeName, "joystick");
+			strcpy_arr(info.rchInputSourceType, "joystick");
 			break;
 		default:
 			OOVR_ABORTF("Unimplemented action type %d for %s", static_cast<int>(action->type), pathStr.c_str());
