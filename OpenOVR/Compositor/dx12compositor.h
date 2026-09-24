@@ -33,7 +33,7 @@ private:
 	std::vector<HANDLE> frameFenceEvents;
 	std::vector<ComPtr<ID3D12Fence>> frameFences;
 	std::vector<UINT64> fenceValues;
-	UINT64 currentFenceValue;
+	UINT64 currentFenceValue = 1;
 
 	std::vector<XrSwapchainImageD3D12KHR> imagesHandles;
 

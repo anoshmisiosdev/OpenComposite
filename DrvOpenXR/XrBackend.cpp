@@ -273,7 +273,8 @@ void XrBackend::CheckOrInitCompositors(const vr::Texture_t* tex)
 			debugController->EnableDebugLayer();
 #endif
 
-			device->Release();
+			// device is a ComPtr and releases itself; an explicit device->Release() here (MinGW's
+			// ComPtr::operator-> exposes it) dropped one of the game's own device references.
 #else
 
  #ifdef __linux__

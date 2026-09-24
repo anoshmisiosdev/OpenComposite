@@ -14,13 +14,14 @@ static IDXGIAdapter1* d3d_get_adapter(const LUID& adapter_luid)
 	IDXGIFactory1* dxgi_factory;
 	DXGI_ADAPTER_DESC1 adapter_desc;
 
-	CreateDXGIFactory1(__uuidof(IDXGIFactory1), (void**)(&dxgi_factory));
+	if (FAILED(CreateDXGIFactory1(__uuidof(IDXGIFactory1), (void**)(&dxgi_factory))))
+		return nullptr;
 
 	int curr = 0;
 	while (dxgi_factory->EnumAdapters1(curr++, &curr_adapter) == S_OK) {
 		curr_adapter->GetDesc1(&adapter_desc);
 
-		if (memcmp(&adapter_desc.AdapterLuid, &adapter_luid, sizeof(&adapter_luid)) == 0) {
+		if (memcmp(&adapter_desc.AdapterLuid, &adapter_luid, sizeof(adapter_luid)) == 0) {
 			final_adapter = curr_adapter;
 			break;
 		}
@@ -40,13 +41,20 @@ TemporaryD3D11::TemporaryD3D11()
 	OOVR_FAILED_XR_ABORT(res);
 
 	IDXGIAdapter1* adapter = d3d_get_adapter(graphicsRequirements.adapterLuid);
+	if (!adapter) {
+		// The runtime's LUID names no DXGI adapter (seen with a Wine OpenXR bridge whose LUID didn't
+		// match the DXGI implementation in use). This device only binds the temporary session, so
+		// fall back to the default adapter rather than dereferencing null below.
+		OOVR_LOGF("No DXGI adapter matches the runtime's LUID %08lx:%08lx; using the default adapter",
+		    (unsigned long)graphicsRequirements.adapterLuid.HighPart, (unsigned long)graphicsRequirements.adapterLuid.LowPart);
+	}
 	D3D_FEATURE_LEVEL featureLevels[] = { D3D_FEATURE_LEVEL_11_0 };
 
 	if (graphicsRequirements.minFeatureLevel > D3D_FEATURE_LEVEL_11_0)
 		featureLevels[0] = graphicsRequirements.minFeatureLevel;
 
 	// Such a horrid hack - of all the ugly things we do in OpenComposite, this has to be one of the worst.
-	HRESULT createDeviceRes = D3D11CreateDevice(adapter, D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0,
+	HRESULT createDeviceRes = D3D11CreateDevice(adapter, adapter ? D3D_DRIVER_TYPE_UNKNOWN : D3D_DRIVER_TYPE_HARDWARE, nullptr, 0,
 	    featureLevels, _countof(featureLevels),
 	    D3D11_SDK_VERSION, &device, nullptr, nullptr);
 
@@ -54,7 +62,8 @@ TemporaryD3D11::TemporaryD3D11()
 
 	d3dInfo = XrGraphicsBindingD3D11KHR{ XR_TYPE_GRAPHICS_BINDING_D3D11_KHR };
 	d3dInfo.device = device;
-	adapter->Release();
+	if (adapter)
+		adapter->Release();
 }
 
 TemporaryD3D11::~TemporaryD3D11()

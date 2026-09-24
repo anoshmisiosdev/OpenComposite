@@ -43,11 +43,23 @@ DX12Compositor::DX12Compositor(D3D12TextureData_t* td)
 
 DX12Compositor::~DX12Compositor()
 {
+	// Make sure the queue is done with our command lists before they go away
+	if (queue && !frameFences.empty()) {
+		HANDLE idle = CreateEvent(nullptr, FALSE, FALSE, nullptr);
+		for (size_t i = 0; i < frameFences.size(); i++) {
+			if (frameFences[i])
+				WaitForFence(frameFences[i].Get(), fenceValues[i], idle);
+		}
+		CloseHandle(idle);
+	}
+
 	for (auto event : frameFenceEvents) {
 		CloseHandle(event);
 	}
 
-	device->Release();
+	// device and queue are ComPtrs and release themselves. Do not call device->Release() here:
+	// MinGW's ComPtr::operator-> exposes IUnknown::Release, so that would drop the app's device
+	// reference a second time.
 }
 
 void DX12Compositor::CheckCreateSwapChain(const vr::Texture_t* texture, const vr::VRTextureBounds_t* bounds, bool cube)
@@ -128,7 +140,8 @@ void DX12Compositor::CheckCreateSwapChain(const vr::Texture_t* texture, const vr
 		desc.width = static_cast<uint32_t>(srcDesc.Width);
 		desc.height = srcDesc.Height;
 		desc.format = type;
-		desc.mipCount = srcDesc.MipLevels;
+		// Only mip 0 is copied (and only mip 0 is composited), so don't ask for a mip chain
+		desc.mipCount = 1;
 		desc.sampleCount = 1;
 		desc.arraySize = 1;
 		desc.usageFlags = XR_SWAPCHAIN_USAGE_TRANSFER_DST_BIT | XR_SWAPCHAIN_USAGE_SAMPLED_BIT | XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT;
@@ -217,21 +230,74 @@ void DX12Compositor::CopyToSwapchain(const vr::Texture_t* texture, const vr::VRT
 	if (res == XR_TIMEOUT_EXPIRED)
 		OOVR_ABORTF("xrWaitSwapchainImage timeout");
 
-	// Copy the source to the destination image
-	D3D12_BOX sourceRegion;
+	// Copy the eye's region of the source into the swapchain image, which was sized to that region in
+	// CheckCreateSwapChain. CopyResource can't be used: it needs identical sizes, so a game that submits one
+	// double-wide texture with per-eye bounds got nothing copied at all.
+	UINT left = 0, top = 0;
 	if (bounds) {
-		sourceRegion.left = bounds->uMin == 0.0f ? 0 : createInfo.width;
-		sourceRegion.right = bounds->uMin == 0.0f ? createInfo.width : createInfo.width * 2;
-	} else {
-		sourceRegion.left = 0;
-		sourceRegion.right = createInfo.width;
+		left = (UINT)(std::min(bounds->uMin, bounds->uMax) * (float)srcDesc.Width + 0.5f);
+		top = (UINT)(std::min(bounds->vMin, bounds->vMax) * (float)srcDesc.Height + 0.5f);
+		if (bounds->vMin > bounds->vMax) {
+			static bool warned = false;
+			if (!warned)
+				OOVR_LOG("D3D12 submit requests a vertical flip (vMin > vMax), which a copy can't do; submitting unflipped");
+			warned = true;
+		}
 	}
-	sourceRegion.top = 0;
-	sourceRegion.bottom = createInfo.height;
+	D3D12_BOX sourceRegion;
+	sourceRegion.left = std::min<UINT>(left, (UINT)srcDesc.Width - createInfo.width);
+	sourceRegion.top = std::min<UINT>(top, srcDesc.Height - createInfo.height);
+	sourceRegion.right = sourceRegion.left + createInfo.width;
+	sourceRegion.bottom = sourceRegion.top + createInfo.height;
 	sourceRegion.front = 0;
 	sourceRegion.back = 1;
 
-	commandList->CopyResource(imagesHandles[currentIndex].texture, input->m_pResource);
+	ID3D12Resource* dstImage = imagesHandles[currentIndex].texture;
+	const bool resolve = srcDesc.SampleDesc.Count > 1;
+
+	// Swapchain images are in RENDER_TARGET when acquired and must be back in it on release
+	// (XR_KHR_D3D12_enable). OpenVR D3D12 apps hand over textures in PIXEL_SHADER_RESOURCE (as hellovr_dx12
+	// does), and get them back in that state.
+	const D3D12_RESOURCE_STATES srcState = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+	const D3D12_RESOURCE_STATES dstCopyState = resolve ? D3D12_RESOURCE_STATE_RESOLVE_DEST : D3D12_RESOURCE_STATE_COPY_DEST;
+	const D3D12_RESOURCE_STATES srcCopyState = resolve ? D3D12_RESOURCE_STATE_RESOLVE_SOURCE : D3D12_RESOURCE_STATE_COPY_SOURCE;
+
+	D3D12_RESOURCE_BARRIER barriers[2] = {};
+	barriers[0].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+	barriers[0].Transition.pResource = dstImage;
+	barriers[0].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+	barriers[0].Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET;
+	barriers[0].Transition.StateAfter = dstCopyState;
+	barriers[1].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+	barriers[1].Transition.pResource = input->m_pResource;
+	barriers[1].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+	barriers[1].Transition.StateBefore = srcState;
+	barriers[1].Transition.StateAfter = srcCopyState;
+	commandList->ResourceBarrier(2, barriers);
+
+	if (resolve) {
+		// An MSAA eye texture: resolve it (the swapchain is single-sampled). A region resolve would need
+		// ID3D12GraphicsCommandList1, so only a whole-texture resolve is done
+		if (sourceRegion.left != 0 || sourceRegion.top != 0 || createInfo.width != srcDesc.Width || createInfo.height != srcDesc.Height) {
+			OOVR_SOFT_ABORT("D3D12 submit of a multisampled texture with sub-rect bounds is not supported");
+		} else {
+			commandList->ResolveSubresource(dstImage, 0, input->m_pResource, 0, (DXGI_FORMAT)createInfo.format);
+		}
+	} else {
+		D3D12_TEXTURE_COPY_LOCATION dstLoc = {};
+		dstLoc.pResource = dstImage;
+		dstLoc.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+		dstLoc.SubresourceIndex = 0;
+		D3D12_TEXTURE_COPY_LOCATION srcLoc = {};
+		srcLoc.pResource = input->m_pResource;
+		srcLoc.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+		srcLoc.SubresourceIndex = 0;
+		commandList->CopyTextureRegion(&dstLoc, 0, 0, 0, &srcLoc, &sourceRegion);
+	}
+
+	for (auto& b : barriers)
+		std::swap(b.Transition.StateBefore, b.Transition.StateAfter);
+	commandList->ResourceBarrier(2, barriers);
 
 	commandList->Close();
 	ID3D12CommandList* set[] = { commandList };
@@ -268,7 +334,6 @@ bool DX12Compositor::CheckChainCompatible(D3D12_RESOURCE_DESC& inputDesc, vr::EC
 
 	CHECK(Width, width)
 	CHECK(Height, height)
-	CHECK(MipLevels, mipCount)
 
 	if (inputDesc.Format != createInfoFormat) {
 		FAIL("Format");
