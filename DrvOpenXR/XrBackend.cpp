@@ -473,6 +473,37 @@ void XrBackend::WaitForTrackingData()
 		projectionViews[eye].pose = pose;
 	}
 
+	// Submit the frame from the eye position the app actually rendered with (see XrAppViewState); the FOV is
+	// handled per compositor in StoreEyeTexture
+	{
+		const XruCachedViews& headViews = xr_gbl->GetCachedViews(xr_gbl->viewSpace);
+		std::lock_guard<std::mutex> lock(xr_app_views.mutex);
+		for (int eye = 0; eye < XruEyeCount; eye++) {
+			xr_app_views.runtimeFov[eye] = projectionViews[eye].fov;
+			xr_app_views.runtimeFovValid[eye] = true;
+
+			// Replace the runtime's eye offset with the one the app was given: head = view * inverse(runtime eye),
+			// then eye = head * app eye
+			if (xr_app_views.eyePoseValid[eye] && headViews.viewCount == XruEyeCount
+			    && (viewState.viewStateFlags & XR_VIEW_STATE_ORIENTATION_VALID_BIT)) {
+				const XrPosef& rtEye = headViews.views[eye].pose;
+				const XrPosef& appEye = xr_app_views.eyePose[eye];
+				const XrPosef& view = projectionViews[eye].pose;
+
+				glm::quat rtQ = X2G_quat(rtEye.orientation), appQ = X2G_quat(appEye.orientation), viewQ = X2G_quat(view.orientation);
+				glm::vec3 rtP = X2G_v3f(rtEye.position), appP = X2G_v3f(appEye.position), viewP = X2G_v3f(view.position);
+
+				glm::quat headQ = viewQ * glm::inverse(rtQ);
+				glm::vec3 headP = viewP - headQ * rtP;
+				glm::quat eyeQ = glm::normalize(headQ * appQ);
+				glm::vec3 eyeP = headP + headQ * appP;
+
+				projectionViews[eye].pose.orientation = XrQuaternionf{ eyeQ.x, eyeQ.y, eyeQ.z, eyeQ.w };
+				projectionViews[eye].pose.position = XrVector3f{ eyeP.x, eyeP.y, eyeP.z };
+			}
+		}
+	}
+
 	// If we're not on the game's graphics API yet, don't actually mark us as having started the frame.
 	// Instead, set a different flag so we'll call this method again when it's available.
 	if (!usingApplicationGraphicsAPI) {
@@ -499,8 +530,24 @@ void XrBackend::StoreEyeTexture(
 	Compositor& comp = *compPtr;
 
 	// If the session is inactive, we may be unable to write to the surface
-	if (sessionActive && renderingFrame)
+	if (sessionActive && renderingFrame) {
 		comp.Invoke(texture, bounds, layer.subImage, (XruEye)eye, submitFlags);
+
+		// If the app rendered with a FOV other than the runtime's current one and the compositor didn't
+		// resample the image to the runtime's FOV, describe the image with the FOV it was rendered with
+		std::lock_guard<std::mutex> lock(xr_app_views.mutex);
+		if (xr_app_views.fovValid[eye] && !xr_fov_equal(xr_app_views.fov[eye], layer.fov)) {
+			static bool logged[XruEyeCount] = {};
+			const XrFovf &app = xr_app_views.fov[eye], &cur = layer.fov;
+			if (!logged[eye])
+				OOVR_LOGF("Eye %d: the app renders with FOV L=%.4f R=%.4f U=%.4f D=%.4f, the runtime reports L=%.4f R=%.4f U=%.4f D=%.4f: %s",
+				    (int)eye, app.angleLeft, app.angleRight, app.angleUp, app.angleDown, cur.angleLeft, cur.angleRight, cur.angleUp, cur.angleDown,
+				    comp.LastCopyRemappedFov() ? "resampling the image to the runtime's FOV" : "submitting with the app's FOV");
+			logged[eye] = true;
+			if (!comp.LastCopyRemappedFov())
+				layer.fov = app;
+		}
+	}
 
 	submittedEyeTextures = true;
 

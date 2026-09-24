@@ -8,7 +8,7 @@
 #include <convert.h>
 
 bool xr_utils::PoseFromSpace(vr::TrackedDevicePose_t* pose, XrSpace space, vr::ETrackingUniverseOrigin origin,
-    std::optional<glm::mat4> extraTransform)
+    std::optional<glm::mat4> extraTransform, XrSpaceLocationFlags* outFlags)
 {
 	// See WaitForXrGbl() in xrutil.h - this is on the tracked-device pose
 	// query path (called every time a game asks for HMD/controller poses),
@@ -23,7 +23,9 @@ bool xr_utils::PoseFromSpace(vr::TrackedDevicePose_t* pose, XrSpace space, vr::E
 	XrSpaceLocation info{ XR_TYPE_SPACE_LOCATION, &velocity, 0, {} };
 
 	OOVR_FAILED_XR_SOFT_ABORT(xrLocateSpace(space, baseSpace, xr_gbl->GetBestTime(), &info));
-	
+	if (outFlags)
+		*outFlags = info.locationFlags;
+
 	bool positionTracked = info.locationFlags & (XR_SPACE_LOCATION_POSITION_VALID_BIT != 0);
 	if (!positionTracked)
 		return false;

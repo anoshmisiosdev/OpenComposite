@@ -24,6 +24,19 @@ private:
 
 	bool CheckChainCompatible(D3D12_RESOURCE_DESC& inputDesc, vr::EColorSpace colourSpace);
 
+	// FOV remap pass (see XrAppViewState): draws the app's image into the swapchain image resampled
+	// from the app's FOV to the runtime's. Returns false (and records nothing) when not needed or unavailable.
+	bool RemapToRuntimeFov(ID3D12GraphicsCommandList* commandList, const vr::Texture_t* texture,
+	    const vr::VRTextureBounds_t* bounds, std::optional<XruEye> eye, uint32_t imageIndex);
+	bool SetupRemap(DXGI_FORMAT rtvFormat);
+	ComPtr<ID3D12RootSignature> remapRootSig;
+	ComPtr<ID3D12PipelineState> remapPso;
+	ComPtr<ID3DBlob> remapVs, remapPs;
+	DXGI_FORMAT remapRtvFormat = DXGI_FORMAT_UNKNOWN;
+	ComPtr<ID3D12DescriptorHeap> remapSrvHeap, remapRtvHeap;
+	uint32_t remapHeapSize = 0;
+	bool remapFailed = false;
+
 	ComPtr<ID3D12Device> device;
 	ComPtr<ID3D12CommandQueue> queue;
 

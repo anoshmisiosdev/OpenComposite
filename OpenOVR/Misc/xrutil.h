@@ -96,6 +96,34 @@ private:
 	std::unordered_map<XrSpace, XruCachedViews> cachedViews{};
 };
 
+/**
+ * The per-eye view the app was last told about: the FOV it got from GetProjectionRaw/GetProjectionMatrix
+ * and the eye pose it got from GetEyeToHeadTransform, plus the runtime's current per-eye FOV.
+ *
+ * Many games (HITMAN 3) query the projection once at startup and cache it, while the runtime's views can
+ * change afterwards: OXRSys reports a placeholder symmetric FOV and 63mm IPD until a headset client streams
+ * its real (asymmetric) values. An image rendered for the old FOV and displayed with the new one is shifted
+ * outwards in each eye (about 10.75 degrees per eye on a Quest 2), which can't be fused. Compositors that can
+ * resample (DX12Compositor) remap the image from the app's FOV to the runtime's; otherwise the frame is
+ * submitted with the app's FOV, which is correct for runtimes that honour the layer's fov.
+ */
+struct XrAppViewState {
+	std::mutex mutex;
+	bool fovValid[2] = {};
+	XrFovf fov[2] = {};
+	bool eyePoseValid[2] = {};
+	XrPosef eyePose[2] = {}; // eye relative to the head (view space)
+	bool runtimeFovValid[2] = {};
+	XrFovf runtimeFov[2] = {}; // what the runtime reported for the frame being rendered
+};
+extern XrAppViewState xr_app_views;
+
+static inline bool xr_fov_equal(const XrFovf& a, const XrFovf& b)
+{
+	auto eq = [](float x, float y) { return x - y < 1e-4f && y - x < 1e-4f; };
+	return eq(a.angleLeft, b.angleLeft) && eq(a.angleRight, b.angleRight) && eq(a.angleUp, b.angleUp) && eq(a.angleDown, b.angleDown);
+}
+
 class SessionLock;
 // A wrapper around the XrSession to prevent session destruction while it's being accessed
 class SessionWrapper {

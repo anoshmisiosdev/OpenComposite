@@ -33,7 +33,252 @@ void WaitForFence(ID3D12Fence* fence, UINT64 completionValue, HANDLE waitEvent)
 		WaitForSingleObject(waitEvent, INFINITE);
 	}
 }
+
+// Resamples the submitted eye image from the FOV the app rendered with to the runtime's current FOV (see
+// XrAppViewState). Both are planar projections from the same eye, so the mapping is affine per axis.
+constexpr char remap_shader_code[] = R"_(
+Texture2D srcTex : register(t0);
+SamplerState srcSampler : register(s0);
+
+cbuffer Remap : register(b0)
+{
+	float4 appFromOut; // x: u scale, y: u offset, z: v scale, w: v offset (output UV -> app-image UV)
+	float4 srcFromApp; // x: u origin, y: u size, z: v origin, w: v size (app-image UV -> source texture UV, from bounds)
+};
+
+struct psIn {
+	float4 pos : SV_POSITION;
+	float2 uv : TEXCOORD0;
+};
+
+psIn vs_main(uint id : SV_VERTEXID)
+{
+	psIn o;
+	o.uv = float2((id << 1) & 2, id & 2);
+	o.pos = float4(o.uv * float2(2, -2) + float2(-1, 1), 0, 1);
+	return o;
+}
+
+float4 ps_main(psIn i) : SV_TARGET
+{
+	float2 app = float2(i.uv.x * appFromOut.x + appFromOut.y, i.uv.y * appFromOut.z + appFromOut.w);
+	if (any(app < 0) || any(app > 1))
+		return float4(0, 0, 0, 1); // outside what the app rendered
+	return srcTex.SampleLevel(srcSampler, srcFromApp.xz + app * srcFromApp.yw, 0);
+}
+)_";
+
+ComPtr<ID3DBlob> CompileRemapShader(const char* entry, const char* target)
+{
+	ComPtr<ID3DBlob> code, errors;
+	if (FAILED(D3DCompile(remap_shader_code, sizeof(remap_shader_code) - 1, "oc_fov_remap", nullptr, nullptr, entry, target,
+	        D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &errors))) {
+		OOVR_LOGF("D3D12 FOV remap: D3DCompile %s failed: %s", entry, errors ? (const char*)errors->GetBufferPointer() : "?");
+		return nullptr;
+	}
+	return code;
+}
+
+bool IsTypeless(DXGI_FORMAT f)
+{
+	switch (f) {
+	case DXGI_FORMAT_R8G8B8A8_TYPELESS:
+	case DXGI_FORMAT_B8G8R8A8_TYPELESS:
+	case DXGI_FORMAT_B8G8R8X8_TYPELESS:
+	case DXGI_FORMAT_R16G16B16A16_TYPELESS:
+	case DXGI_FORMAT_R10G10B10A2_TYPELESS:
+		return true;
+	default:
+		return false;
+	}
+}
 } // namespace
+
+bool DX12Compositor::SetupRemap(DXGI_FORMAT rtvFormat)
+{
+	if (remapFailed)
+		return false;
+	if (remapPso && remapRtvFormat == rtvFormat)
+		return true;
+
+	if (!remapRootSig) {
+		D3D12_ROOT_PARAMETER params[2] = {};
+		params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+		params[0].Constants.ShaderRegister = 0;
+		params[0].Constants.Num32BitValues = 8;
+		params[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+		D3D12_DESCRIPTOR_RANGE range = {};
+		range.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+		range.NumDescriptors = 1;
+		range.BaseShaderRegister = 0;
+		params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+		params[1].DescriptorTable.NumDescriptorRanges = 1;
+		params[1].DescriptorTable.pDescriptorRanges = &range;
+		params[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+		D3D12_STATIC_SAMPLER_DESC sampler = {};
+		sampler.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
+		sampler.AddressU = sampler.AddressV = sampler.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+		sampler.MaxLOD = D3D12_FLOAT32_MAX;
+		sampler.ShaderRegister = 0;
+		sampler.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+		D3D12_ROOT_SIGNATURE_DESC rsDesc = {};
+		rsDesc.NumParameters = 2;
+		rsDesc.pParameters = params;
+		rsDesc.NumStaticSamplers = 1;
+		rsDesc.pStaticSamplers = &sampler;
+		ComPtr<ID3DBlob> blob, errors;
+		if (FAILED(D3D12SerializeRootSignature(&rsDesc, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &errors))
+		    || FAILED(device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&remapRootSig)))) {
+			OOVR_LOG("D3D12 FOV remap: root signature creation failed");
+			remapFailed = true;
+			return false;
+		}
+		remapVs = CompileRemapShader("vs_main", "vs_5_0");
+		remapPs = CompileRemapShader("ps_main", "ps_5_0");
+		if (!remapVs || !remapPs) {
+			remapFailed = true;
+			return false;
+		}
+	}
+
+	D3D12_GRAPHICS_PIPELINE_STATE_DESC pso = {};
+	pso.pRootSignature = remapRootSig.Get();
+	pso.VS = { remapVs->GetBufferPointer(), remapVs->GetBufferSize() };
+	pso.PS = { remapPs->GetBufferPointer(), remapPs->GetBufferSize() };
+	pso.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+	pso.SampleMask = UINT_MAX;
+	pso.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
+	pso.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+	pso.RasterizerState.DepthClipEnable = TRUE;
+	pso.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+	pso.NumRenderTargets = 1;
+	pso.RTVFormats[0] = rtvFormat;
+	pso.SampleDesc.Count = 1;
+	remapPso.Reset();
+	if (FAILED(device->CreateGraphicsPipelineState(&pso, IID_PPV_ARGS(&remapPso)))) {
+		OOVR_LOGF("D3D12 FOV remap: pipeline creation failed for format %d", rtvFormat);
+		remapFailed = true;
+		return false;
+	}
+	remapRtvFormat = rtvFormat;
+	return true;
+}
+
+bool DX12Compositor::RemapToRuntimeFov(ID3D12GraphicsCommandList* commandList, const vr::Texture_t* texture,
+    const vr::VRTextureBounds_t* bounds, std::optional<XruEye> eye, uint32_t imageIndex)
+{
+	if (!eye)
+		return false;
+
+	XrFovf app, rt;
+	{
+		std::lock_guard<std::mutex> lock(xr_app_views.mutex);
+		if (!xr_app_views.fovValid[*eye] || !xr_app_views.runtimeFovValid[*eye])
+			return false;
+		app = xr_app_views.fov[*eye];
+		rt = xr_app_views.runtimeFov[*eye];
+	}
+	if (xr_fov_equal(app, rt))
+		return false;
+
+	D3D12TextureData_t* input = (D3D12TextureData_t*)texture->handle;
+	D3D12_RESOURCE_DESC srcDesc = input->m_pResource->GetDesc();
+	if (srcDesc.SampleDesc.Count > 1 || srcDesc.DepthOrArraySize > 1)
+		return false;
+
+	// Formats: write raw values when the image is typeless (a UNORM view), otherwise use the swapchain
+	// format; read the source with the matching sRGB-ness so a pure copy stays a pure copy
+	DxgiFormatInfo info = {};
+	if (!GetFormatInfo(srcDesc.Format, info) || info.linear == DXGI_FORMAT_UNKNOWN)
+		return false;
+	ID3D12Resource* dstImage = imagesHandles[imageIndex].texture;
+	D3D12_RESOURCE_DESC dstDesc = dstImage->GetDesc();
+	DXGI_FORMAT srvFormat = IsTypeless(srcDesc.Format) ? info.linear : srcDesc.Format;
+	bool srvSrgb = srvFormat == info.srgb && info.srgb != DXGI_FORMAT_UNKNOWN;
+	DXGI_FORMAT rtvFormat;
+	if (IsTypeless(dstDesc.Format)) {
+		rtvFormat = srvSrgb ? info.srgb : info.linear;
+	} else {
+		rtvFormat = (DXGI_FORMAT)createInfo.format;
+		if (IsTypeless(srcDesc.Format) && rtvFormat == info.srgb)
+			srvFormat = info.srgb;
+	}
+
+	if (!SetupRemap(rtvFormat))
+		return false;
+
+	if (!remapSrvHeap || remapHeapSize < imagesHandles.size()) {
+		remapHeapSize = (uint32_t)imagesHandles.size();
+		D3D12_DESCRIPTOR_HEAP_DESC hd = {};
+		hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
+		hd.NumDescriptors = remapHeapSize;
+		hd.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
+		remapSrvHeap.Reset();
+		if (FAILED(device->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&remapSrvHeap))))
+			return false;
+		hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
+		hd.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_NONE;
+		remapRtvHeap.Reset();
+		if (FAILED(device->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&remapRtvHeap))))
+			return false;
+	}
+
+	// One descriptor slot per swapchain image: the fence wait on this image covers its last use
+	D3D12_CPU_DESCRIPTOR_HANDLE srv = remapSrvHeap->GetCPUDescriptorHandleForHeapStart();
+	srv.ptr += (SIZE_T)imageIndex * device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+	D3D12_GPU_DESCRIPTOR_HANDLE srvGpu = remapSrvHeap->GetGPUDescriptorHandleForHeapStart();
+	srvGpu.ptr += (UINT64)imageIndex * device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+	D3D12_CPU_DESCRIPTOR_HANDLE rtv = remapRtvHeap->GetCPUDescriptorHandleForHeapStart();
+	rtv.ptr += (SIZE_T)imageIndex * device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+
+	D3D12_SHADER_RESOURCE_VIEW_DESC srvDesc = {};
+	srvDesc.Format = srvFormat;
+	srvDesc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+	srvDesc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+	srvDesc.Texture2D.MipLevels = 1;
+	device->CreateShaderResourceView(input->m_pResource, &srvDesc, srv);
+	D3D12_RENDER_TARGET_VIEW_DESC rtvDesc = {};
+	rtvDesc.Format = rtvFormat;
+	rtvDesc.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D;
+	device->CreateRenderTargetView(dstImage, &rtvDesc, rtv);
+
+	// Output UV -> tangent in the runtime's FOV -> UV in the app's FOV. v runs top (angleUp) to bottom.
+	float rl = tanf(rt.angleLeft), rr = tanf(rt.angleRight), ru = tanf(rt.angleUp), rd = tanf(rt.angleDown);
+	float al = tanf(app.angleLeft), ar = tanf(app.angleRight), au = tanf(app.angleUp), ad = tanf(app.angleDown);
+	float consts[8];
+	consts[0] = (rr - rl) / (ar - al);
+	consts[1] = (rl - al) / (ar - al);
+	consts[2] = (rd - ru) / (ad - au);
+	consts[3] = (ru - au) / (ad - au);
+	// App-image UV -> source UV: the eye's bounds (a flip, vMin > vMax, falls out of this)
+	consts[4] = bounds ? bounds->uMin : 0.0f;
+	consts[5] = bounds ? bounds->uMax - bounds->uMin : 1.0f;
+	consts[6] = bounds ? bounds->vMin : 0.0f;
+	consts[7] = bounds ? bounds->vMax - bounds->vMin : 1.0f;
+
+	// The swapchain image is already in RENDER_TARGET and the app's texture in PIXEL_SHADER_RESOURCE
+	ID3D12DescriptorHeap* heaps[] = { remapSrvHeap.Get() };
+	commandList->SetDescriptorHeaps(1, heaps);
+	commandList->SetGraphicsRootSignature(remapRootSig.Get());
+	commandList->SetPipelineState(remapPso.Get());
+	commandList->SetGraphicsRoot32BitConstants(0, 8, consts, 0);
+	commandList->SetGraphicsRootDescriptorTable(1, srvGpu);
+	D3D12_VIEWPORT vp = { 0, 0, (float)createInfo.width, (float)createInfo.height, 0, 1 };
+	D3D12_RECT sc = { 0, 0, (LONG)createInfo.width, (LONG)createInfo.height };
+	commandList->RSSetViewports(1, &vp);
+	commandList->RSSetScissorRects(1, &sc);
+	commandList->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
+	commandList->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+	commandList->DrawInstanced(3, 1, 0, 0);
+
+	static bool logged[2] = {};
+	if (!logged[*eye & 1])
+		OOVR_LOGF("D3D12 eye %d: resampling from the app's FOV (tan L=%.3f R=%.3f U=%.3f D=%.3f) to the runtime's (tan L=%.3f R=%.3f U=%.3f D=%.3f), "
+		          "srv fmt %d rtv fmt %d",
+		    (int)*eye, al, ar, au, ad, rl, rr, ru, rd, srvFormat, rtvFormat);
+	logged[*eye & 1] = true;
+	return true;
+}
 
 DX12Compositor::DX12Compositor(D3D12TextureData_t* td)
 {
@@ -255,6 +500,9 @@ void DX12Compositor::CopyToSwapchain(const vr::Texture_t* texture, const vr::VRT
 	ID3D12Resource* dstImage = imagesHandles[currentIndex].texture;
 	const bool resolve = srcDesc.SampleDesc.Count > 1;
 
+	lastCopyRemappedFov = RemapToRuntimeFov(commandList, texture, bounds, eye, currentIndex);
+	if (!lastCopyRemappedFov) {
+
 	// Swapchain images are in RENDER_TARGET when acquired and must be back in it on release
 	// (XR_KHR_D3D12_enable). OpenVR D3D12 apps hand over textures in PIXEL_SHADER_RESOURCE (as hellovr_dx12
 	// does), and get them back in that state.
@@ -298,6 +546,7 @@ void DX12Compositor::CopyToSwapchain(const vr::Texture_t* texture, const vr::VRT
 	for (auto& b : barriers)
 		std::swap(b.Transition.StateBefore, b.Transition.StateAfter);
 	commandList->ResourceBarrier(2, barriers);
+	}
 
 	commandList->Close();
 	ID3D12CommandList* set[] = { commandList };

@@ -40,6 +40,9 @@ public:
 	 *  called before calling either Invoke or ovr_CommitTextureSwapChain, and ResetSubmitContext after
 	 *  calling both of them.
 	 */
+	/** Whether the last CopyToSwapchain resampled the image from the app's FOV to the runtime's (see XrAppViewState) */
+	bool LastCopyRemappedFov() const { return lastCopyRemappedFov; }
+
 	virtual void LoadSubmitContext() {};
 	virtual void ResetSubmitContext() {};
 
@@ -54,4 +57,6 @@ protected:
 	// The format specified by the game when creating the swapchain. This is used for verifying the format hasn't changed, since
 	// we do fiddle with it a bit to get the SRGB stuff done correctly.
 	int64_t createInfoFormat;
+
+	bool lastCopyRemappedFov = false;
 };

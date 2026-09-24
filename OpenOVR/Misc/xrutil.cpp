@@ -9,6 +9,8 @@
 #include <chrono>
 #include <thread>
 
+XrAppViewState xr_app_views;
+
 XrInstance xr_instance = XR_NULL_HANDLE;
 SessionWrapper xr_session;
 XrSystemId xr_system = XR_NULL_SYSTEM_ID;

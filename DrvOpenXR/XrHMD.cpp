@@ -12,6 +12,13 @@
 #include <thread>
 #include <mutex>
 
+static void RecordAppFov(vr::EVREye eye, const XrFovf& fov)
+{
+	std::lock_guard<std::mutex> lock(xr_app_views.mutex);
+	xr_app_views.fov[eye] = fov;
+	xr_app_views.fovValid[eye] = true;
+}
+
 void XrHMD::GetRecommendedRenderTargetSize(uint32_t* width, uint32_t* height)
 {
 	*width = (uint32_t)((float)xr_main_view(XruEyeLeft).recommendedImageRectWidth * oovr_global_configuration.SupersampleRatio());
@@ -46,6 +53,7 @@ vr::HmdMatrix44_t XrHMD::GetProjectionMatrix(vr::EVREye eEye, float fNearZ, floa
 	// Also calculate the projection matrix as row major (so one column determines one value when multiplied with a
 	// vector) and then transpose it back to being a column-major vector.
 	const XrFovf& fov = views[eEye].fov;
+	RecordAppFov(eEye, fov);
 
 	float twoNear = fNearZ * 2;
 	float tanL = tanf(fov.angleLeft);
@@ -132,6 +140,8 @@ void XrHMD::GetProjectionRaw(vr::EVREye eEye, float* pfLeft, float* pfRight, flo
 	if (fov.angleDown == 0.0f && fov.angleUp == 0.0f)
 		OOVR_LOG("Warning! FOV is 0");
 
+	RecordAppFov(eEye, fov);
+
 	*pfTop = tanf(fov.angleDown);
 	*pfBottom = tanf(fov.angleUp);
 	*pfLeft = tanf(fov.angleLeft);
@@ -166,6 +176,16 @@ vr::HmdMatrix34_t XrHMD::GetEyeToHeadTransform(vr::EVREye eEye)
 			views[0] = cachedViews.views[0];
 			views[1] = cachedViews.views[1];
 			time = xr_gbl->GetBestTime();
+		}
+	}
+
+	{
+		// Only a real pose (the static starts zeroed, with an invalid all-zero quaternion)
+		const XrQuaternionf& q = views[eEye].pose.orientation;
+		if (q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w > 0.5f) {
+			std::lock_guard<std::mutex> lock(xr_app_views.mutex);
+			xr_app_views.eyePose[eEye] = views[eEye].pose;
+			xr_app_views.eyePoseValid[eEye] = true;
 		}
 	}
 
@@ -304,7 +324,15 @@ void XrHMD::GetPose(vr::ETrackingUniverseOrigin origin, vr::TrackedDevicePose_t*
 		using namespace std::chrono_literals;
 		std::this_thread::sleep_for(20ms);
 	}
-	xr_utils::PoseFromSpace(pose, xr_gbl->viewSpace, origin);
+	XrSpaceLocationFlags flags = 0;
+	xr_utils::PoseFromSpace(pose, xr_gbl->viewSpace, origin, std::nullopt, &flags);
+
+	// A valid but untracked head pose is a last-known/default pose, not tracking (OpenXR's way of saying so).
+	// Report it the way SteamVR reports a headset that isn't tracking, so games don't calibrate against it.
+	if ((flags & XR_SPACE_LOCATION_POSITION_VALID_BIT) && !(flags & XR_SPACE_LOCATION_POSITION_TRACKED_BIT)) {
+		pose->bPoseIsValid = false;
+		pose->eTrackingResult = vr::TrackingResult_Uninitialized;
+	}
 
 }
 
