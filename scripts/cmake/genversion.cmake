@@ -32,4 +32,9 @@ if ("${OC_VERSION}" STREQUAL "")
 	endif()
 endif()
 
+# OC_VERSION goes into a C string literal: escape backslashes and quotes (commit subjects
+# can contain either).
+string(REPLACE "\\" "\\\\" OC_VERSION "${OC_VERSION}")
+string(REPLACE "\"" "\\\"" OC_VERSION "${OC_VERSION}")
+
 configure_file(${IN} ${OUT})
