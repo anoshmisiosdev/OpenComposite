@@ -625,3 +625,15 @@ ovr_enum_t BaseCompositor::GetPosesForFrame(uint32_t unPosePredictionID, Tracked
 	}
 	return GetLastPoses(pPoseArray, unPoseArrayCount, nullptr, 0);
 }
+
+// ---- IVRCompositor_029 (OpenVR 2.15) ----
+
+ovr_enum_t BaseCompositor::GetSubmitTexture(vr::Texture_t*, bool* pNeedsFlush, OOVR_EVRCompositorTextureUsage,
+    const vr::Texture_t*,
+    const vr::VRTextureBounds_t*, vr::EVRSubmitFlags)
+{
+	// Lets an app render straight into a compositor-owned texture; apps fall back to Submit() when it fails.
+	if (pNeedsFlush)
+		*pNeedsFlush = false;
+	return VRCompositorError_RequestFailed;
+}

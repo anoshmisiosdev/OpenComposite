@@ -213,6 +213,11 @@ public:
 	/** Creates a new named overlay. All overlays start hidden and with default settings. */
 	vr::EVROverlayError CreateOverlay(const char* pchOverlayKey, const char* pchOverlayName, vr::VROverlayHandle_t* pOverlayHandle);
 
+	// IVROverlay_028 (OpenVR 2.15): subview overlays
+	vr::EVROverlayError CreateSubviewOverlay(vr::VROverlayHandle_t parentOverlayHandle, const char* pchSubviewOverlayKey,
+	    const char* pchSubviewOverlayName, vr::VROverlayHandle_t* pSubviewOverlayHandle);
+	vr::EVROverlayError SetSubviewPosition(vr::VROverlayHandle_t ulOverlayHandle, float fX, float fY);
+
 	/** Destroys the specified overlay. When an application calls VR_Shutdown all overlays created by that app are
 	 * automatically destroyed. */
 	vr::EVROverlayError DestroyOverlay(vr::VROverlayHandle_t ulOverlayHandle);

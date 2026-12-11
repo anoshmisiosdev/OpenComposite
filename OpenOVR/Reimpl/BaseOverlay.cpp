@@ -973,3 +973,17 @@ EVROverlayError BaseOverlay::WaitFrameSync(uint32_t nTimeoutMs)
 {
 	STUBBED();
 }
+
+// ---- IVROverlay_028 (OpenVR 2.15): subview overlays ----
+
+EVROverlayError BaseOverlay::CreateSubviewOverlay(VROverlayHandle_t, const char*, const char*, VROverlayHandle_t* pSubviewOverlayHandle)
+{
+	if (pSubviewOverlayHandle)
+		*pSubviewOverlayHandle = vr::k_ulOverlayHandleInvalid;
+	return vr::VROverlayError_RequestFailed;
+}
+
+EVROverlayError BaseOverlay::SetSubviewPosition(VROverlayHandle_t, float, float)
+{
+	return vr::VROverlayError_RequestFailed;
+}

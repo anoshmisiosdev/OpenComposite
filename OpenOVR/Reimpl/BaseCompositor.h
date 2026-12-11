@@ -80,6 +80,13 @@ enum OOVR_EVRCompositorTimingMode {
 	VRCompositorTimingMode_Explicit_ApplicationPerformsPostPresentHandoff = 2,
 };
 
+// IVRCompositor_029 (OpenVR 2.15): which texture GetSubmitTexture should return
+enum OOVR_EVRCompositorTextureUsage {
+	VRCompositorTextureUsage_Left = 0, // vr::Eye_Left
+	VRCompositorTextureUsage_Right = 1, // vr::Eye_Right
+	VRCompositorTextureUsage_Both,
+};
+
 struct OOVR_Compositor_StageRenderSettings {
 	/** Primary color is applied as a tint to (i.e. multiplied with) the model's texture */
 	vr::HmdColor_t m_PrimaryColor = { 1, 1, 1, 1 };
@@ -182,6 +189,10 @@ public:
 	 *	- AlreadySubmitted (app has submitted two left textures or two right textures in a single frame - i.e. before calling WaitGetPoses again)
 	 */
 	ovr_enum_t Submit(vr::EVREye eEye, const vr::Texture_t* pTexture, const vr::VRTextureBounds_t* pBounds, vr::EVRSubmitFlags nSubmitFlags = vr::Submit_Default);
+
+	// IVRCompositor_029 (OpenVR 2.15)
+	ovr_enum_t GetSubmitTexture(vr::Texture_t* pOutTexture, bool* pNeedsFlush, OOVR_EVRCompositorTextureUsage eUsage,
+	    const vr::Texture_t* pTexture, const vr::VRTextureBounds_t* pBounds = 0, vr::EVRSubmitFlags nSubmitFlags = vr::Submit_Default);
 	ovr_enum_t SubmitWithArrayIndex(vr::EVREye eEye, const vr::Texture_t* pTexture, uint32_t unTextureArrayIndex, const vr::VRTextureBounds_t* pBounds, vr::EVRSubmitFlags nSubmitFlags = vr::Submit_Default);
 
 	/** Clears the frame that was sent with the last call to Submit. This will cause the

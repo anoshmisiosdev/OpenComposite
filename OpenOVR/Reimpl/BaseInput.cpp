@@ -2871,3 +2871,19 @@ ITrackedDevice::TrackedDeviceType BaseInput::ParseAndRemoveHandPrefix(std::strin
 
 	return ITrackedDevice::HAND_NONE;
 }
+
+// ---- IVRInput_011 (OpenVR 2.15): eye tracking actions ----
+
+EVRInputError BaseInput::GetEyeTrackingDataRelativeToNow(VRActionHandle_t, ETrackingUniverseOrigin, float,
+    vr::VREyeTrackingData_t* pEyeTrackingData, uint32_t ulEyeTrackingDataSize)
+{
+	if (pEyeTrackingData && ulEyeTrackingDataSize > 0)
+		memset(pEyeTrackingData, 0, ulEyeTrackingDataSize < sizeof(*pEyeTrackingData) ? ulEyeTrackingDataSize : sizeof(*pEyeTrackingData));
+	return vr::VRInputError_NoData; // no eye tracking
+}
+
+EVRInputError BaseInput::GetEyeTrackingDataForNextFrame(VRActionHandle_t action, ETrackingUniverseOrigin eOrigin,
+    vr::VREyeTrackingData_t* pEyeTrackingData, uint32_t ulEyeTrackingDataSize)
+{
+	return GetEyeTrackingDataRelativeToNow(action, eOrigin, 0.0f, pEyeTrackingData, ulEyeTrackingDataSize);
+}

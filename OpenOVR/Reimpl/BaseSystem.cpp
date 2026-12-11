@@ -896,3 +896,37 @@ void BaseSystem::ResetSeatedZeroPose()
 		}
 	}
 }
+
+// ---- IVRSystem_026 (OpenVR 2.15) ----
+
+bool BaseSystem::PollNextEventWithPoseAndOverlays(vr::ETrackingUniverseOrigin eOrigin, vr::VREvent_t* pEvent, uint32_t uncbVREvent,
+    vr::TrackedDevicePose_t* pTrackedDevicePose, vr::VROverlayHandle_t* pulOverlayHandle)
+{
+	// We have no overlay events of our own, so this is PollNextEventWithPose with no overlay attached.
+	if (pulOverlayHandle)
+		*pulOverlayHandle = vr::k_ulOverlayHandleInvalid;
+	return PollNextEventWithPose(eOrigin, pEvent, uncbVREvent, pTrackedDevicePose);
+}
+
+bool BaseSystem::ComputeDistortionSet(vr::EVREye, vr::EVRDistortionChannel, bool, uint32_t, const vr::DistortionCoordinate_t*,
+    vr::DistortionCoordinate_t*)
+{
+	// The OpenXR runtime applies lens distortion itself; there is nothing for the app to compute.
+	return false;
+}
+
+bool BaseSystem::GetEyeTrackedFoveationCenter(vr::HmdVector2_t*, vr::HmdVector2_t*)
+{
+	return false; // no eye tracking
+}
+
+bool BaseSystem::GetEyeTrackedFoveationCenterForProjection(const vr::HmdMatrix44_t*, vr::HmdVector2_t*)
+{
+	return false; // no eye tracking
+}
+
+vr::EVRInitError BaseSystem::SetSDKVersion(uint32_t, uint32_t, uint32_t)
+{
+	// openvr_api 2.15+ reports the SDK the app was built with right after VR_Init; informational only.
+	return vr::VRInitError_None;
+}

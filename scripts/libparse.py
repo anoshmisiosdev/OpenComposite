@@ -9,7 +9,8 @@ regex = re.compile(regex_src)
 arg_src = r"(?P<type>[^=]+ \**)(?P<name>\w+)(?: = (?P<default>.*))?"
 argr = re.compile(arg_src)
 
-typedecl = re.compile(r"^(?:enum|struct)\s+(?P<name>\w+)$")
+# also scoped / typed enums, e.g. "enum class EVRDistortionChannel : uint32_t" (OpenVR 2.15+)
+typedecl = re.compile(r"^(?:enum(?:\s+class|\s+struct)?|struct)\s+(?P<name>\w+)(?:\s*:\s*[\w:\s]+)?$")
 
 typedef = re.compile(r"^typedef\s+(?P<def>[\w\s\d_\*&]+)\s+(?P<name>\w+);$")
 typedef_struct = re.compile(r"^typedef\s+(?:struct|union)$")
